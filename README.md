@@ -6,7 +6,8 @@ Windows, no CGO.
 
 | Package | What it does |
 |---|---|
-| `fileutil` | Crash-safe file writes (`WriteAtomic`, `CreateAtomic`, stale-temp cleanup, permission capping) and `WithLock`, a portable lock file for read-merge-write of a shared file |
+| `fileutil` | Crash-safe file writes (`WriteAtomic`, `CreateAtomic`, stale-temp cleanup, permission capping), `WithLock`, a portable lock file for read-merge-write of a shared file, and `OpenLog`, an owner-only append log rotated at startup |
+| `secret` | Seal short strings at rest: a random AES-256 key in its own owner-only file (`LoadOrCreateKey`, created once even under concurrent first runs) and AES-GCM `Seal`/`Open` with caller-chosen additional authenticated data |
 | `textenc` | Decode a text file by its byte-order mark (UTF-8, UTF-16, UTF-32) and encode it back the same way; line-ending detection and normalization |
 | `textutil` | Terminal-safe single-line text (`OneLine`, `Visible`, `Collapse`), `JSONEscape`, small predicates |
 | `export` | Result rows as CSV/TSV (`RecordWriter`, with its exact inverse `RecordReader`), a JSON array or an XML document; formula-injection neutralization |
@@ -35,6 +36,15 @@ Extracted from goSSMS's `internal/fileutil`, `internal/textenc`,
 - `fileutil`: lock errors say "another process" instead of naming the app.
 - Comments no longer name goSSMS packages or SQL Server where the code is
   generic.
+
+Added after the extraction, from code goSSMS and pgms each carried a copy of
+in `internal/config`:
+
+- `secret`: `secret.go`'s key file and AES-GCM sealing. The key file's path
+  is the caller's; a wrong-sized one is a `*KeySizeError`. The AAD and any
+  version prefix in front of the sealed text stay with the application.
+- `fileutil.OpenLog`: `OpenLogFile`/`rotateLog`, with the path and size
+  limit passed in.
 
 ## Development
 

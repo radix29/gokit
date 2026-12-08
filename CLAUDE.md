@@ -20,7 +20,7 @@ changing any package.
 Sibling checkouts that build against this tree through
 `replace github.com/radix29/gokit => ../gokit`:
 
-- `~/go/pgms` — uses `fileutil`.
+- `~/go/pgms` — uses `fileutil` and `secret`.
 - `~/go/tuikit` — uses `textenc` (`NormalizeEOL`, the editor's line-ending
   fold); its `core/imports_test.go` allow-lists exactly that package.
 - `~/go/gossms` — uses every package. Its SQL Server rules stay on its side:
@@ -51,8 +51,9 @@ Don't remove exported surface only because no consumer calls it today.
   and nothing of any application. Check with
   `go list -f '{{join .Imports "\n"}}' ./... | grep '\.'` — only
   `github.com/radix29/gokit/...` may appear.
-- **Within gokit the only internal import is `fileutil` → `textutil`.** Keep
-  the graph one-way; a new package imports `textutil` at most.
+- **Within gokit the only internal imports are `fileutil` → `textutil` and
+  `secret` → `fileutil`** (the key file's atomic create-if-absent). Keep the
+  graph one-way; any other new package imports `textutil` at most.
 - **No database's type system, no SQL dialect.** `export` takes a `Kind` per
   column, mapped by the caller; `format` has no SQL formatter — an
   application brings its own and shares `Options`, `SyntaxError`, `ErrGuard`,
