@@ -46,12 +46,52 @@ func TestFormatXMLKeepsValueWhitespace(t *testing.T) {
 		"<a>x <b/> y</a>",              // mixed content
 		"<a><b/>\n<![CDATA[ c ]]></a>", // CDATA makes it mixed
 		"<a xml:space=\"preserve\"><b/>\n  <c/></a>",
+		"<a xml:space = 'preserve'><b/>\n  <c/></a>",
+		"<a note=\"xml:space\" xml:space=\"preserve\"><c/>  <d/></a>",
 		"lead<a><b/></a>", // top-level text: whole document mixed
 	} {
 		got, err := XML(t.Context(), src, Options{})
 		if err != nil || got != src {
 			t.Errorf("XML(%q) = %q, %v; want it unchanged", src, got, err)
 		}
+	}
+}
+
+// xml:space is an attribute, found by name: the same text inside another
+// attribute's value neither sets nor hides it.
+func TestXMLSpaceAttr(t *testing.T) {
+	for _, tc := range []struct {
+		tag, val string
+		ok       bool
+	}{
+		{`<a xml:space="preserve">`, "preserve", true},
+		{`<a xml:space='default'/>`, "default", true},
+		{"<a\n\txml:space\n=\n'preserve' >", "preserve", true},
+		{`<a note="xml:space" xml:space="preserve">`, "preserve", true},
+		{`<a note='x="y"' xml:space="preserve">`, "preserve", true},
+		{`<a title='xml:space="preserve"'>`, "", false},
+		{`<a xml:spaced="preserve">`, "", false},
+		{`<a my:xml:space="preserve">`, "", false},
+		{`<a>`, "", false},
+		{`<a/>`, "", false},
+		{`<a b c>`, "", false},
+		{`<a b=c>`, "", false},
+		{`<a b="c>`, "", false},
+		{`<>`, "", false},
+	} {
+		if v, ok := xmlSpaceAttr(tc.tag); v != tc.val || ok != tc.ok {
+			t.Errorf("xmlSpaceAttr(%q) = %q, %v; want %q, %v", tc.tag, v, ok, tc.val, tc.ok)
+		}
+	}
+	// The review repro: the preserve element inside r stays verbatim.
+	got, err := XML(t.Context(), `<r><a note="xml:space" xml:space="preserve"><c/>  <d/></a></r>`, Options{IndentWidth: 2})
+	if want := "<r>\n  <a note=\"xml:space\" xml:space=\"preserve\"><c/>  <d/></a>\n</r>"; err != nil || got != want {
+		t.Errorf("got %q, %v; want %q", got, err, want)
+	}
+	// The false positive the substring search had: re-indented now.
+	got, err = XML(t.Context(), `<a title='xml:space="preserve"'><b/><c/></a>`, Options{IndentWidth: 2})
+	if want := "<a title='xml:space=\"preserve\"'>\n  <b/>\n  <c/>\n</a>"; err != nil || got != want {
+		t.Errorf("got %q, %v; want %q", got, err, want)
 	}
 }
 
@@ -133,6 +173,41 @@ func TestXMLGuardRefusesChangedOutput(t *testing.T) {
 	}
 	if err := VerifyXML(t.Context(), bom+"<a/>", "<a/>"); !errors.Is(err, ErrGuard) {
 		t.Errorf("VerifyXML let a BOM go: %v", err)
+	}
+}
+
+// Whitespace in an xml:space="preserve" scope is significant to the guard,
+// so a layout that misses the attribute is refused rather than shipped.
+func TestXMLGuardKeepsPreservedWhitespace(t *testing.T) {
+	const src = `<r><a note="xml:space" xml:space="preserve"><c/>  <d><e/> <f/></d></a><g> <h/></g></r>`
+	sig, err := xmlSignificant(t.Context(), src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ws []string
+	for _, tk := range sig {
+		if tk.kind == xmlText {
+			ws = append(ws, src[tk.start:tk.end])
+		}
+	}
+	// "  " in a, " " in d (inherited); not the " " in g, outside the scope.
+	if want := []string{"  ", " "}; !slices.Equal(ws, want) {
+		t.Errorf("kept whitespace %q, want %q", ws, want)
+	}
+	// xml:space="default" ends the scope for its own content.
+	const reset = `<a xml:space="preserve"> <b xml:space="default"><c/> <d/></b></a>`
+	if err := VerifyXML(t.Context(), reset, `<a xml:space="preserve"> <b xml:space="default"><c/><d/></b></a>`); err != nil {
+		t.Errorf("whitespace under xml:space=\"default\" refused: %v", err)
+	}
+	if err := VerifyXML(t.Context(), reset, `<a xml:space="preserve"><b xml:space="default"><c/> <d/></b></a>`); !errors.Is(err, ErrGuard) {
+		t.Errorf("VerifyXML let preserved whitespace go: %v", err)
+	}
+	// A layout that reflows the preserve element, as the substring search did.
+	reflow := func(context.Context, string, Options) (string, error) {
+		return "<r>\n  <a note=\"xml:space\" xml:space=\"preserve\">\n    <c/>\n    <d><e/> <f/></d>\n  </a>\n  <g> <h/></g>\n</r>", nil
+	}
+	if out, err := run(t.Context(), reflow, verifyXML, src, Options{}); !errors.Is(err, ErrGuard) || out != "" {
+		t.Errorf("got %q, %v; want ErrGuard and no output", out, err)
 	}
 }
 

@@ -386,16 +386,49 @@ func xmlTextual(src string, n *xmlNode) bool {
 
 const xmlSpace = " \t\r\n"
 
-// preservesSpace reports whether a start tag carries xml:space="preserve".
+// preservesSpace reports whether start tag tag carries xml:space="preserve".
 func preservesSpace(tag string) bool {
-	_, after, ok := strings.Cut(tag, "xml:space")
-	if !ok {
-		return false
+	v, ok := xmlSpaceAttr(tag)
+	return ok && v == "preserve"
+}
+
+// xmlSpaceAttr is the value of start tag tag's xml:space attribute, as
+// written, and whether it has one. It walks the attributes rather than
+// searching the tag's text: a substring search found "xml:space" inside
+// another attribute's value (<a note="xml:space" xml:space="preserve">),
+// never looked at the real attribute, and the formatter reflowed a preserve
+// element. The formatter and the guard (verify.go) both ask here, so they
+// agree on which elements are preserve scopes. It must not panic on any
+// token the lexer yields; a tag it can't walk reads as having no xml:space
+// (the well-formedness check rejects such a document anyway).
+func xmlSpaceAttr(tag string) (string, bool) {
+	skipSpace := func(i int) int {
+		for i < len(tag) && strings.IndexByte(xmlSpace, tag[i]) >= 0 {
+			i++
+		}
+		return i
 	}
-	rest := strings.TrimLeft(after, xmlSpace)
-	if !strings.HasPrefix(rest, "=") {
-		return false
+	i := 1 + len(tagName(tag[1:]))
+	for {
+		i = skipSpace(i)
+		start := i
+		for i < len(tag) && strings.IndexByte(xmlSpace+"=/>", tag[i]) < 0 {
+			i++
+		}
+		name := tag[start:i]
+		if i = skipSpace(i); name == "" || i == len(tag) || tag[i] != '=' {
+			return "", false
+		}
+		if i = skipSpace(i + 1); i == len(tag) || tag[i] != '"' && tag[i] != '\'' {
+			return "", false
+		}
+		n := strings.IndexByte(tag[i+1:], tag[i])
+		if n < 0 {
+			return "", false
+		}
+		if name == "xml:space" {
+			return tag[i+1 : i+1+n], true
+		}
+		i += n + 2
 	}
-	rest = strings.TrimLeft(rest[1:], xmlSpace)
-	return strings.HasPrefix(rest, `"preserve"`) || strings.HasPrefix(rest, `'preserve'`)
 }

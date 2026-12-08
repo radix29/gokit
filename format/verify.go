@@ -74,17 +74,21 @@ func jsonSignificant(s string) string {
 // xmlSignificant is s's XML tokens — compared by kind and exact spelling —
 // with the whitespace-only text between markup left out — except where it can be
 // part of a value: inside an element (or at top level) that also holds other
-// text or CDATA, and as an element's sole content (<a> </a>). It re-derives
-// that from the token stream itself rather than reusing the formatter's tree.
+// text or CDATA, as an element's sole content (<a> </a>), and anywhere in an
+// xml:space="preserve" scope (set by an element's own attribute or inherited,
+// cleared by xml:space="default"). It re-derives that from the token stream
+// itself rather than reusing the formatter's tree. Without the preserve rule a
+// formatter that missed the attribute reflowed the element and passed.
 func xmlSignificant(ctx context.Context, s string) ([]xmlTok, error) {
 	toks, err := xmlTokens(ctx, s)
 	if err != nil {
 		return nil, err
 	}
 	type frame struct {
-		ws      []int // whitespace-only text tokens directly inside
-		textual bool  // other text or CDATA directly inside
-		n       int   // tokens directly inside
+		ws       []int // whitespace-only text tokens directly inside
+		textual  bool  // other text or CDATA directly inside
+		n        int   // tokens directly inside
+		preserve bool  // in an xml:space="preserve" scope
 	}
 	keep := make([]bool, len(toks))
 	stack := []frame{{}}
@@ -101,7 +105,16 @@ func xmlSignificant(ctx context.Context, s string) ([]xmlTok, error) {
 		switch t.kind {
 		case xmlStart:
 			top.n++
-			stack = append(stack, frame{})
+			preserve := top.preserve
+			if v, ok := xmlSpaceAttr(s[t.start:t.end]); ok {
+				switch v {
+				case "preserve":
+					preserve = true
+				case "default":
+					preserve = false
+				}
+			}
+			stack = append(stack, frame{preserve: preserve})
 			continue
 		case xmlEnd:
 			if len(stack) > 1 {
@@ -110,7 +123,7 @@ func xmlSignificant(ctx context.Context, s string) ([]xmlTok, error) {
 			}
 			continue
 		case xmlText:
-			if strings.Trim(s[t.start:t.end], xmlSpace) == "" {
+			if strings.Trim(s[t.start:t.end], xmlSpace) == "" && !top.preserve {
 				top.ws = append(top.ws, i)
 				keep[i] = false
 			} else {
