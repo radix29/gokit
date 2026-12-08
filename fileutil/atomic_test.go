@@ -758,3 +758,112 @@ func TestRenameRetriesAWindowsSharingDenial(t *testing.T) {
 		t.Errorf("dst = %q, want %q", got, "new")
 	}
 }
+
+// A Stream left idle past StaleTempAge (an export opened before a slow query's
+// first row) keeps its temp file when another save of the same path sweeps
+// stale temps: the registry protects it within the process, and Commit still
+// lands the stream's data.
+func TestStreamSurvivesAnotherSaveSweepingStaleTemps(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "results.csv")
+	st, err := CreateStream(path, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Abort()
+	ageFile(t, st.f.Name(), time.Hour)
+
+	if err := WriteAtomic(path, []byte("other"), 0o644); err != nil {
+		t.Fatalf("WriteAtomic: %v", err)
+	}
+	if _, err := st.Write([]byte("rows")); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Commit(); err != nil {
+		t.Fatalf("Commit after another save swept stale temps: %v", err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != "rows" {
+		t.Errorf("contents = %q, want the stream's rows", got)
+	}
+	assertOnlyFile(t, dir, "results.csv")
+}
+
+// The heartbeat keeps a live Stream's temp mtime recent, so RemoveStaleTemps in
+// another process (no registry entry there) leaves it.
+func TestStreamHeartbeatKeepsItsTempFresh(t *testing.T) {
+	defer func(d time.Duration) { streamTouch = d }(streamTouch)
+	streamTouch = 10 * time.Millisecond
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "results.csv")
+	st, err := CreateStream(path, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Abort()
+	tmp := st.f.Name()
+	ageFile(t, tmp, time.Hour)
+	liveTemps.Delete(tmp) // as seen from another process
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		fi, err := os.Stat(tmp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if time.Since(fi.ModTime()) < StaleTempAge {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the heartbeat never refreshed the temp's mtime (%v)", fi.ModTime())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	RemoveStaleTemps(path)
+	if _, err := os.Stat(tmp); err != nil {
+		t.Errorf("RemoveStaleTemps removed a live stream's temp: %v", err)
+	}
+}
+
+// Commit and Abort stop the heartbeat: no touch lands after they return, so
+// the committed target's mtime is never bumped, and the registry is emptied.
+func TestStreamCommitAndAbortStopTheHeartbeat(t *testing.T) {
+	defer func(d time.Duration) { streamTouch = d }(streamTouch)
+	streamTouch = time.Millisecond
+
+	for _, commit := range []bool{true, false} {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "results.csv")
+		st, err := CreateStream(path, 0o644)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tmp := st.f.Name()
+		time.Sleep(10 * time.Millisecond) // let a few touches run
+		if commit {
+			if err := st.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			ageFile(t, path, time.Hour)
+		} else {
+			st.Abort()
+		}
+		time.Sleep(20 * time.Millisecond)
+		if _, live := liveTemps.Load(tmp); live {
+			t.Errorf("commit=%v: the temp is still registered as live", commit)
+		}
+		if !commit {
+			if _, err := os.Stat(tmp); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("Abort: the temp is back or still there (err %v)", err)
+			}
+			continue
+		}
+		fi, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if time.Since(fi.ModTime()) < StaleTempAge {
+			t.Errorf("a heartbeat after Commit bumped the target's mtime to %v", fi.ModTime())
+		}
+	}
+}

@@ -47,11 +47,34 @@ func WriteAtomic(path string, data []byte, perm os.FileMode) error {
 // beside the target and replaces the target only at Commit, so a run that fails
 // or is abandoned (Abort) leaves the old contents untouched. Not safe for
 // concurrent use.
+//
+// A Stream may stay open far longer than StaleTempAge (an export opened before
+// a query that returns its first row minutes later), so RemoveStaleTemps, run
+// by any other save of the same path, must not take its temp file for a
+// leftover: on POSIX the remove succeeds on an open file and the run fails at
+// Commit, after doing all its work. Two guards keep it: liveTemps covers this
+// process, and a heartbeat (touch) keeps the temp's mtime recent for other
+// processes.
 type Stream struct {
 	f    *os.File
 	path string // the resolved target
-	done bool
+
+	// mu serializes the heartbeat with Commit and Abort, so a touch never runs
+	// once either has begun: after the rename it would bump the target's mtime,
+	// after the remove it would fail.
+	mu    sync.Mutex
+	done  bool
+	touch *time.Timer
 }
+
+// streamTouch is how often a live Stream refreshes its temp file's mtime, well
+// inside StaleTempAge. A variable so tests can shorten it.
+var streamTouch = StaleTempAge / 4
+
+// liveTemps holds the temp paths of this process's open Streams; RemoveStaleTemps
+// skips them whatever their age. It also covers a filesystem whose mtimes the
+// heartbeat's os.Chtimes can't set (some shares).
+var liveTemps sync.Map // string → struct{}
 
 // CreateStream opens a Stream for path, applying WriteAtomic's checks (symlink
 // resolution, the read-only refusal, the mode rule) up front so a destination
@@ -72,7 +95,38 @@ func CreateStream(path string, perm os.FileMode) (*Stream, error) {
 		os.Remove(f.Name())
 		return nil, err
 	}
-	return &Stream{f: f, path: path}, nil
+	s := &Stream{f: f, path: path}
+	liveTemps.Store(f.Name(), struct{}{})
+	s.mu.Lock() // the first touch must not run before s.touch is set
+	s.touch = time.AfterFunc(streamTouch, s.heartbeat)
+	s.mu.Unlock()
+	return s, nil
+}
+
+// heartbeat refreshes the temp file's mtime so RemoveStaleTemps in another
+// process doesn't take a long-running Stream for an abandoned one, then
+// re-arms itself. Best-effort: a failed touch leaves the registry and the open
+// handle as the guards.
+func (s *Stream) heartbeat() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.done {
+		return
+	}
+	now := time.Now()
+	_ = os.Chtimes(s.f.Name(), now, now)
+	s.touch.Reset(streamTouch)
+}
+
+// finish marks s done and stops its heartbeat; the caller holds s.mu. It
+// reports false when s was already done.
+func (s *Stream) finish() bool {
+	if s.done {
+		return false
+	}
+	s.done = true
+	s.touch.Stop()
+	return true
 }
 
 // Write appends p to the temp file.
@@ -82,11 +136,13 @@ func (s *Stream) Write(p []byte) (int, error) { return s.f.Write(p) }
 // the directory. On any error the temp file is removed and the target is left as
 // it was. Commit after Commit or Abort is a no-op returning nil.
 func (s *Stream) Commit() error {
-	if s.done {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.finish() {
 		return nil
 	}
-	s.done = true
 	tmp := s.f.Name()
+	defer liveTemps.Delete(tmp)
 	// Sync before the rename so a crash can't leave the new name pointing at a
 	// partial file.
 	if err := s.f.Sync(); err != nil {
@@ -110,12 +166,14 @@ func (s *Stream) Commit() error {
 // Abort discards the temp file, leaving the target as it was. Abort after
 // Commit or Abort is a no-op.
 func (s *Stream) Abort() {
-	if s.done {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.finish() {
 		return
 	}
-	s.done = true
 	s.f.Close()
 	os.Remove(s.f.Name())
+	liveTemps.Delete(s.f.Name())
 }
 
 // CreateAtomic is WriteAtomic for a file that must never be replaced once it
@@ -185,9 +243,12 @@ func createExclusiveInPlace(path string, data []byte, perm os.FileMode) (bool, e
 	return true, nil
 }
 
-// StaleTempAge is how old a temp file left beside a target must be before
-// RemoveStaleTemps deletes it. A save takes milliseconds; the margin keeps a
-// write in progress in another process (or over a slow share) safe.
+// StaleTempAge is how old (by mtime) a temp file left beside a target must be
+// before RemoveStaleTemps deletes it. A WriteAtomic save takes milliseconds; the
+// margin keeps one in progress in another process (or over a slow share) safe.
+// A live Stream is not protected by the margin, since it may stay open for
+// hours, but by its heartbeat, which keeps its temp's mtime within streamTouch
+// of now, and within this process by the liveTemps registry.
 const StaleTempAge = 5 * time.Minute
 
 // RemoveStaleTemps deletes the temp files WriteAtomic and CreateAtomic left
@@ -195,6 +256,8 @@ const StaleTempAge = 5 * time.Minute
 // StaleTempAge. The deferred remove never runs when the process dies between
 // CreateTemp and the rename (watchdog os.Exit, a kill, a crash), and each
 // leftover of config.json is a full copy of it, encrypted passwords included.
+// A temp of a Stream still open in this process is skipped at any age (see
+// Stream).
 //
 // Only that exact pattern is matched, so in a user's script folder nothing but
 // WriteAtomic's own leftovers for this one file can go. Best-effort and silent: a
@@ -212,8 +275,12 @@ func RemoveStaleTemps(path string) {
 		if !ok || !textutil.AllDigits(digits) || !e.Type().IsRegular() {
 			continue
 		}
+		tmp := filepath.Join(filepath.Dir(path), e.Name())
+		if _, live := liveTemps.Load(tmp); live {
+			continue
+		}
 		if fi, err := e.Info(); err == nil && fi.ModTime().Before(cutoff) {
-			_ = os.Remove(filepath.Join(filepath.Dir(path), e.Name()))
+			_ = os.Remove(tmp)
 		}
 	}
 }
