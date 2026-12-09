@@ -392,8 +392,9 @@ func preservesSpace(tag string) bool {
 	return ok && v == "preserve"
 }
 
-// xmlSpaceAttr is the value of start tag tag's xml:space attribute, as
-// written, and whether it has one. It walks the attributes rather than
+// xmlSpaceAttr is the value of start tag tag's xml:space attribute, with
+// character and entity references decoded (xml:space='pre&#115;erve' is a
+// preserve scope to any XML reader), and whether it has one. It walks the attributes rather than
 // searching the tag's text: a substring search found "xml:space" inside
 // another attribute's value (<a note="xml:space" xml:space="preserve">),
 // never looked at the real attribute, and the formatter reflowed a preserve
@@ -427,8 +428,21 @@ func xmlSpaceAttr(tag string) (string, bool) {
 			return "", false
 		}
 		if name == "xml:space" {
-			return tag[i+1 : i+1+n], true
+			return xmlAttrValue(tag[i+1:i+1+n], tag[i]), true
 		}
 		i += n + 2
 	}
+}
+
+// xmlAttrValue decodes the references in raw, an attribute value quoted
+// with q, leaving it as written when it has none or they don't decode.
+func xmlAttrValue(raw string, q byte) string {
+	if !strings.Contains(raw, "&") {
+		return raw
+	}
+	tok, err := xml.NewDecoder(strings.NewReader("<x v=" + string(q) + raw + string(q) + "/>")).RawToken()
+	if start, ok := tok.(xml.StartElement); err == nil && ok && len(start.Attr) == 1 {
+		return start.Attr[0].Value
+	}
+	return raw
 }

@@ -70,6 +70,8 @@ func TestXMLSpaceAttr(t *testing.T) {
 		{`<a note="xml:space" xml:space="preserve">`, "preserve", true},
 		{`<a note='x="y"' xml:space="preserve">`, "preserve", true},
 		{`<a title='xml:space="preserve"'>`, "", false},
+		{`<a xml:space='pre&#115;erve'>`, "preserve", true},
+		{`<a xml:space="pre&amp;serve">`, "pre&serve", true},
 		{`<a xml:spaced="preserve">`, "", false},
 		{`<a my:xml:space="preserve">`, "", false},
 		{`<a>`, "", false},
@@ -211,6 +213,29 @@ func TestXMLGuardKeepsPreservedWhitespace(t *testing.T) {
 	}
 }
 
+// The guard inherits a preserve scope into child elements, decodes
+// references in the value and lets xml:space="default" end the scope.
+func TestXMLGuardInheritsSpaceMode(t *testing.T) {
+	for _, tc := range []struct {
+		name, prefix string
+		guard        bool
+	}{
+		{"preserve", `<root xml:space="preserve"><b>`, true},
+		{"decoded-preserve", `<root xml:space='pre&#115;erve'><b>`, true},
+		{"default-override", `<root xml:space="preserve"><b xml:space="default">`, false},
+		{"ordinary", `<root><b>`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := tc.prefix + "<c/><d/></b></root>"
+			after := tc.prefix + "\n  <c/>\n  <d/>\n</b></root>"
+			err := VerifyXML(t.Context(), before, after)
+			if tc.guard && !errors.Is(err, ErrGuard) || !tc.guard && err != nil {
+				t.Fatalf("VerifyXML=%v, want guard=%v", err, tc.guard)
+			}
+		})
+	}
+}
+
 // FuzzFormatXML checks XML against encoding/xml's full decoder (which
 // matches end tags itself) as an independent oracle: whatever it accepts
 // formats, the decoded token stream survives with only whitespace between
@@ -224,6 +249,8 @@ func FuzzFormatXML(f *testing.F) {
 	}
 	f.Add(`<a><b x="1">t</b><c/></a>`)
 	f.Add(`<a><b></a>`)
+	f.Add(`<root note="xml:space" xml:space="pre&#115;erve"><b><c/><d/></b></root>`)
+	f.Add(`<root xml:space="preserve"><b xml:space="default"><c/><d/></b></root>`)
 	f.Fuzz(func(t *testing.T, src string) {
 		got, err := XML(t.Context(), src, Options{IndentWidth: 2})
 		want, oracleErr := decodedXML(src)
