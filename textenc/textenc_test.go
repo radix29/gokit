@@ -4,6 +4,8 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"unicode/utf16"
+	"unicode/utf8"
 )
 
 // TestDecode covers every encoding Decode detects and both ways a decode can
@@ -60,6 +62,97 @@ func TestEncodeRoundTrips(t *testing.T) {
 			if got != text || gotEnc != enc || lossy {
 				t.Errorf("enc %v, %q: decoded %q/%v/%v", enc, text, got, gotEnc, lossy)
 			}
+		}
+	}
+}
+
+// TestEncodeDecodeAtoms round-trips every sequence of up to three atoms — the
+// characters that collide with a byte-order mark (U+FEFF, U+0000) and the
+// line breaks an editor rewrites — through every encoding. The two documented
+// exceptions are asserted, not skipped.
+func TestEncodeDecodeAtoms(t *testing.T) {
+	atoms := []string{"\uFEFF", "\x00", "\r", "\n", "\r\n", "\u2028", "🚀", "a"}
+	texts, level := []string{""}, []string{""}
+	for range 3 {
+		var next []string
+		for _, s := range level {
+			for _, a := range atoms {
+				next = append(next, s+a)
+			}
+		}
+		texts, level = append(texts, next...), next
+	}
+	for _, enc := range []Encoding{UTF8, UTF8BOM, UTF16LE, UTF16BE, UTF32LE, UTF32BE} {
+		for _, text := range texts {
+			got, gotEnc, lossy := Decode(Encode(text, enc))
+			wantEnc := enc
+			switch {
+			case enc == UTF8 && strings.HasPrefix(text, "\uFEFF"):
+				wantEnc = UTF8BOM // written with a mark so the character survives
+			case enc == UTF16LE && ambiguousUTF16LE(text):
+				// Also valid UTF-32LE, which Decode prefers: the residual case.
+				if gotEnc != UTF32LE || lossy {
+					t.Errorf("UTF16LE %q: decoded %q/%v/%v, want clean UTF32LE", text, got, gotEnc, lossy)
+				}
+				continue
+			}
+			if got != text || gotEnc != wantEnc || lossy {
+				t.Errorf("enc %v, %q: decoded %q/%v/%v, want %v", enc, text, got, gotEnc, lossy, wantEnc)
+			}
+		}
+	}
+}
+
+// ambiguousUTF16LE reports whether text, written as UTF-16LE, is also clean
+// UTF-32LE: it starts with U+0000 (so the bytes start FF FE 00 00) and the
+// remaining code units pair up into valid scalars outside the unassigned
+// planes 4–13.
+func ambiguousUTF16LE(text string) bool {
+	u := utf16.Encode([]rune(text))
+	if len(u) == 0 || u[0] != 0 || (len(u)-1)%2 != 0 {
+		return false
+	}
+	for i := 1; i < len(u); i += 2 {
+		r := uint32(u[i+1])<<16 | uint32(u[i])
+		if r > utf8.MaxRune || (r >= surrHighMin && r <= surrMax) || (r >= 0x40000 && r <= 0xDFFFF) {
+			return false
+		}
+	}
+	return true
+}
+
+// TestDecodeUTF32LEMarkAmbiguity pins how Decode reads FF FE 00 00, the mark
+// UTF-16LE text starting with U+0000 shares with UTF-32LE.
+func TestDecodeUTF32LEMarkAmbiguity(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		in    []byte
+		want  string
+		enc   Encoding
+		lossy bool
+	}{
+		// Not valid UTF-32 (odd payload, scalar above U+10FFFF): UTF-16LE.
+		{"nul lf", Encode("\x00\n", UTF16LE), "\x00\n", UTF16LE, false},
+		{"nul then text", Encode("\x00SELECT", UTF16LE), "\x00SELECT", UTF16LE, false},
+		// Valid UTF-32, but U+A0000 / U+D0061 are in unassigned planes:
+		// UTF-16LE. The first was read as U+A0000, unflagged.
+		{"nul nul lf", Encode("\x00\x00\n", UTF16LE), "\x00\x00\n", UTF16LE, false},
+		{"nul a cr", Encode("\x00a\r", UTF16LE), "\x00a\r", UTF16LE, false},
+		// A real UTF-32LE file in assigned planes stays UTF-32LE.
+		{"utf-32 plane 0 and 1", Encode("a\n🚀", UTF32LE), "a\n🚀", UTF32LE, false},
+		// Neither reading is clean: UTF-32LE, lossy, as before.
+		{"bad both ways", []byte{0xFF, 0xFE, 0, 0, 'a', 0, 0, 0, 1}, "a", UTF32LE, true},
+		// UTF-32 has an unassigned-plane scalar, UTF-16 a lone surrogate: UTF-32LE,
+		// as decoded (not lossy — the scalar is valid).
+		{"unassigned plane, lone surrogate", []byte{0xFF, 0xFE, 0, 0, 0x00, 0xD8, 5, 0}, "\U0005D800", UTF32LE, false},
+		// The residual case: valid both ways, read as UTF-32LE.
+		{"lone nul", Encode("\x00", UTF16LE), "", UTF32LE, false},
+		{"three nuls", Encode("\x00\x00\x00", UTF16LE), "\x00", UTF32LE, false},
+		{"nul a nul", Encode("\x00a\x00", UTF16LE), "a", UTF32LE, false},
+	} {
+		text, enc, lossy := Decode(tt.in)
+		if text != tt.want || enc != tt.enc || lossy != tt.lossy {
+			t.Errorf("%s: Decode(% x) = %q/%v/%v, want %q/%v/%v", tt.name, tt.in, text, enc, lossy, tt.want, tt.enc, tt.lossy)
 		}
 	}
 }

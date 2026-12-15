@@ -58,10 +58,29 @@ func Decode(data []byte) (text string, enc Encoding, lossy bool) {
 	case bytes.HasPrefix(data, []byte(BOMUTF8)):
 		data = data[len(BOMUTF8):]
 		return string(data), UTF8BOM, !utf8.Valid(data)
-	// UTF-32LE's mark begins with UTF-16LE's, so it is tested first: a
-	// UTF-16LE file that starts with a real U+0000 is not a script.
+	// UTF-32LE's mark is UTF-16LE's followed by a U+0000, so FF FE 00 00 is
+	// either. UTF-32LE is read first and kept when it is plausible text:
+	// decoded without loss and with no scalar in the unassigned planes 4–13.
+	// Otherwise UTF-16LE is, when that decodes cleanly — Encode writes this
+	// prefix for any UTF-16LE text starting with U+0000, and such a file must
+	// come back as written, not as lossy or, worse, clean but wrong UTF-32
+	// ("\x00\x00\n" read as UTF-32 is the single valid scalar U+A0000). The
+	// plane test is what catches that: each UTF-16 unit pair becomes one
+	// scalar whose plane is the pair's second unit, so a second unit of
+	// U+0004–U+000D (TAB, LF, CR among them) lands in a plane no text uses.
+	// When neither reading is plausible, UTF-32LE is returned as decoded.
+	// Still read as UTF-32LE, the residual ambiguity: UTF-16LE text starting
+	// with U+0000 whose remaining units pair up with every second unit in
+	// U+0000–U+0003 or U+000E–U+0010, e.g. a lone "\x00" or "\x00a\x00".
+	// UTF-32BE needs no such rule: its mark, 00 00 FE FF, cannot begin a
+	// UTF-16 file, whose mark is at byte 0.
 	case bytes.HasPrefix(data, []byte(BOMUTF32LE)):
 		text, lossy = decodeUTF32(data[len(BOMUTF32LE):], false)
+		if lossy || hasUnassignedPlane(text) {
+			if t16, lossy16 := decodeUTF16(data[len(BOMUTF16LE):], false); !lossy16 {
+				return t16, UTF16LE, false
+			}
+		}
 		return text, UTF32LE, lossy
 	case bytes.HasPrefix(data, []byte(BOMUTF32BE)):
 		text, lossy = decodeUTF32(data[len(BOMUTF32BE):], true)
@@ -78,8 +97,18 @@ func Decode(data []byte) (text string, enc Encoding, lossy bool) {
 
 // Encode is Decode's inverse: text, which must be valid UTF-8, in enc with
 // enc's byte-order mark.
+//
+// UTF8 text that starts with U+FEFF is written with a UTF-8 mark in front:
+// bare, its first three bytes would be read back as the mark and the
+// character lost. Decode then returns the same text but reports UTF8BOM.
+// For the rest, Decode(Encode(text, enc)) returns text and enc, except the
+// residual UTF-16LE case Decode documents (text starting with U+0000).
 func Encode(text string, enc Encoding) []byte {
 	switch enc {
+	case UTF8:
+		if strings.HasPrefix(text, "\uFEFF") {
+			return []byte(BOMUTF8 + text)
+		}
 	case UTF8BOM:
 		return []byte(BOMUTF8 + text)
 	case UTF16LE:
@@ -150,6 +179,18 @@ func decodeUTF32(b []byte, bigEndian bool) (text string, lossy bool) {
 		sb.WriteRune(rune(r))
 	}
 	return sb.String(), lossy || len(b) != 0
+}
+
+// hasUnassignedPlane reports whether s holds a scalar in planes 4–13
+// (U+40000–U+DFFFF), which Unicode has not assigned: valid, but evidence
+// that the bytes were not UTF-32 in the first place.
+func hasUnassignedPlane(s string) bool {
+	for _, r := range s {
+		if r >= 0x40000 && r <= 0xDFFFF {
+			return true
+		}
+	}
+	return false
 }
 
 // encodeUTF32 encodes text as UTF-32 of the given endianness, with its BOM.
