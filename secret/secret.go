@@ -91,7 +91,7 @@ func LoadOrCreateKey(path string) ([]byte, error) {
 // fs.ErrNotExist when there is none, a *KeySizeError when it isn't KeySize
 // bytes (see LoadOrCreateKey).
 func ReadKey(path string) ([]byte, error) {
-	key, err := os.ReadFile(path)
+	key, err := fileutil.ReadFile(path)
 	switch {
 	case err != nil:
 		return nil, err

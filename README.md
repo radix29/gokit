@@ -6,7 +6,7 @@ Windows, no CGO.
 
 | Package | What it does |
 |---|---|
-| `fileutil` | Crash-safe file writes (`WriteAtomic`, `CreateAtomic`, stale-temp cleanup, permission capping), `WithLock`, a portable lock file for read-merge-write of a shared file, and `OpenLog`, an owner-only append log rotated at startup |
+| `fileutil` | Crash-safe file writes (`WriteAtomic`, `CreateAtomic`, stale-temp cleanup, permission capping), `ReadFile`, which rides out Windows sharing violations while a file is replaced, `WithLock`, a portable lock file for read-merge-write of a shared file, and `OpenLog`, an owner-only append log rotated at startup |
 | `secret` | Seal short strings at rest: a random AES-256 key in its own owner-only file (`LoadOrCreateKey`, created once even under concurrent first runs) and AES-GCM `Seal`/`Open` with caller-chosen additional authenticated data |
 | `textenc` | Decode a text file by its byte-order mark (UTF-8, UTF-16, UTF-32) and encode it back the same way; line-ending detection and normalization |
 | `textutil` | Terminal-safe single-line text (`OneLine`, `Visible`, `Collapse`), `JSONEscape`, small predicates |

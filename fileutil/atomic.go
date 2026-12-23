@@ -472,8 +472,40 @@ func Rename(oldpath, newpath string) error {
 	}
 }
 
-// transientDenial reports whether a rename error is a permission denial that
-// a retry may clear: any but POSIX's EACCES and EPERM (see Rename).
+// readRetry bounds how long ReadFile keeps retrying a refused read. A variable
+// so tests can lengthen it.
+var readRetry = 500 * time.Millisecond
+
+// ReadFile is os.ReadFile that rides out a transient refusal, for a file other
+// processes replace with WriteAtomic. On Windows a file being replaced, or held
+// open without FILE_SHARE_READ (antivirus, a backup), refuses to open with
+// ERROR_SHARING_VIOLATION or ERROR_ACCESS_DENIED for a few milliseconds; a
+// caller that takes that for an unreadable file starts without its settings. A
+// refusal that outlasts readRetry is returned as itself. A missing file, and
+// any POSIX error, is returned at once.
+func ReadFile(path string) ([]byte, error) {
+	deadline := time.Now().Add(readRetry)
+	for {
+		data, err := os.ReadFile(path)
+		if err == nil || !(sharingViolation(err) || transientDenial(err)) || time.Now().After(deadline) {
+			return data, err
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// sharingViolation reports whether err is Windows's ERROR_SHARING_VIOLATION
+// (Errno 32), which does not match fs.ErrPermission. On POSIX 32 is EPIPE;
+// Windows's syscall.EPIPE is a Go-invented value, so comparing with it tells
+// the two apart without a GOOS branch. Rename doesn't retry it: there it means
+// the source is held open, as a log another instance is writing stays for hours.
+func sharingViolation(err error) bool {
+	errno, ok := errors.AsType[syscall.Errno](err)
+	return ok && errno == 32 && errno != syscall.EPIPE
+}
+
+// transientDenial reports whether an error is a permission denial that a retry
+// may clear: any but POSIX's EACCES and EPERM (see Rename).
 func transientDenial(err error) bool {
 	if !errors.Is(err, fs.ErrPermission) {
 		return false
