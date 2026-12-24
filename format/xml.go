@@ -294,6 +294,11 @@ type xmlNode struct {
 	children   []*xmlNode
 }
 
+// maxXMLDepth is how deep elements may nest, encoding/json's own limit. Every
+// level indents by one more, so the output grows with the square of the depth: a
+// 700 KB document of 100 000 nested elements came to 40 GB.
+const maxXMLDepth = 10000
+
 // xmlTree nests toks under a synthetic root, matching each end tag to its
 // start tag — the check RawToken leaves out.
 func xmlTree(src string, toks []xmlTok) (*xmlNode, error) {
@@ -309,6 +314,9 @@ func xmlTree(src string, toks []xmlTok) (*xmlNode, error) {
 		case xmlStart:
 			n := &xmlNode{xmlTok: t}
 			top.children = append(top.children, n)
+			if len(stack) > maxXMLDepth {
+				return nil, errAt(t.start, fmt.Sprintf("elements nested more than %d deep", maxXMLDepth))
+			}
 			stack = append(stack, n)
 		case xmlEnd:
 			if top == root {
