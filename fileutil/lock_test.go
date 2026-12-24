@@ -473,3 +473,24 @@ func TestReleaseOutlastsABriefOutsideHandle(t *testing.T) {
 		t.Errorf("lock file after a briefly held outside handle: stat err %v, want not-exist", err)
 	}
 }
+
+// A read of the token refused for a moment (a scanner holding the new file)
+// must not leave the lock behind: every saver would wait lockStale out.
+func TestReleaseOutlastsARefusedTokenRead(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a mode that refuses the owner's read")
+	}
+	lock := filepath.Join(t.TempDir(), "config.json.lock")
+	if took, err := createLockFile(lock, "me"); err != nil || !took {
+		t.Fatalf("create: took %v, err %v", took, err)
+	}
+	if err := os.Chmod(lock, 0); err != nil {
+		t.Fatal(err)
+	}
+	restored := time.AfterFunc(30*time.Millisecond, func() { os.Chmod(lock, 0o600) })
+	defer restored.Stop()
+	releaseLockFile(lock, "me")
+	if !lockAbsent(lock) {
+		t.Error("the lock was left in place after one refused read of its token")
+	}
+}

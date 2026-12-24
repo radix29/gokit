@@ -275,13 +275,24 @@ func breakStaleLock(lock, token string) bool {
 // later). It is retried every lockPoll for up to lockWait and logged if it
 // still fails: a lock left behind stalls every saver until it goes stale
 // (lockStale), and waiters read the unchanged lock as a stuck holder.
+//
+// Reading the token is retried the same way: the same scanner can refuse the
+// read, and giving up on the first refusal left the lock behind unlogged.
 func releaseLockFile(lock, token string) {
-	data, err := os.ReadFile(lock)
-	if err != nil || string(data) != token {
-		return
-	}
+	mine := false
 	for deadline := time.Now().Add(lockWait); ; time.Sleep(lockPoll) {
-		err := os.Remove(lock)
+		var err error
+		if !mine {
+			var data []byte
+			data, err = os.ReadFile(lock)
+			if err == nil && string(data) != token {
+				return
+			}
+			mine = err == nil
+		}
+		if mine {
+			err = os.Remove(lock)
+		}
 		if err == nil || errors.Is(err, fs.ErrNotExist) {
 			return
 		}
