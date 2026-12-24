@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 )
 
@@ -384,12 +385,9 @@ func significant(src string, nodes []*xmlNode) []*xmlNode {
 // xmlTextual reports whether n has a text child other than whitespace, or a
 // CDATA section — the content whose whitespace is part of the value.
 func xmlTextual(src string, n *xmlNode) bool {
-	for _, c := range n.children {
-		if c.kind == xmlCDATA || c.kind == xmlText && strings.Trim(src[c.start:c.end], xmlSpace) != "" {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(n.children, func(c *xmlNode) bool {
+		return c.kind == xmlCDATA || c.kind == xmlText && strings.Trim(src[c.start:c.end], xmlSpace) != ""
+	})
 }
 
 const xmlSpace = " \t\r\n"
