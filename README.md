@@ -10,6 +10,7 @@ Windows, no CGO.
 | `secret` | Seal short strings at rest: a random AES-256 key in its own owner-only file (`LoadOrCreateKey`, created once even under concurrent first runs) and AES-GCM `Seal`/`Open` with caller-chosen additional authenticated data |
 | `textenc` | Decode a text file by its byte-order mark (UTF-8, UTF-16, UTF-32) and encode it back the same way; line-ending detection and normalization |
 | `textutil` | Terminal-safe single-line text (`OneLine`, `Visible`, `Collapse`), `JSONEscape`, small predicates |
+| `slicex` | `Map` and `IndexOr`: the slice helpers the standard library's `slices` leaves out |
 | `export` | Result rows as CSV/TSV (`RecordWriter`, with its exact inverse `RecordReader`), a JSON array or an XML document; formula-injection neutralization |
 | `format` | JSON and XML pretty-printers behind a token-equivalence guard, plus the `Options`/`SyntaxError`/`ErrGuard` an application's own (SQL) formatter shares |
 
@@ -45,6 +46,7 @@ in `internal/config`:
   version prefix in front of the sealed text stay with the application.
 - `fileutil.OpenLog`: `OpenLogFile`/`rotateLog`, with the path and size
   limit passed in.
+- `slicex`: goSSMS's `internal/slicex` (`271bb9b`), unchanged.
 
 ## Development
 

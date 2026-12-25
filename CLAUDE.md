@@ -20,7 +20,7 @@ changing any package.
 Sibling checkouts that build against this tree through
 `replace github.com/radix29/gokit => ../gokit`:
 
-- `~/go/pgms` — uses `fileutil` and `secret`.
+- `~/go/pgms` — uses every package.
 - `~/go/tuikit` — uses `textenc` (`NormalizeEOL`, the editor's line-ending
   fold); its `core/imports_test.go` allow-lists exactly that package.
 - `~/go/gossms` — uses every package. Its SQL Server rules stay on its side:
