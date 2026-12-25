@@ -3,6 +3,7 @@ package textutil
 import (
 	"bytes"
 	"fmt"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -116,6 +117,25 @@ func AllDigits[T ~string | ~[]byte](s T) bool {
 		}
 	}
 	return true
+}
+
+// Thousands is n with its digits comma-grouped: 1234567 is "1,234,567".
+func Thousands[T ~int | ~int64](n T) string {
+	digits := strconv.FormatInt(int64(n), 10)
+	sign := ""
+	if digits[0] == '-' {
+		sign, digits = "-", digits[1:]
+	}
+	var b strings.Builder
+	b.Grow(len(sign) + len(digits) + (len(digits)-1)/3)
+	b.WriteString(sign)
+	for i := range len(digits) {
+		if i > 0 && (len(digits)-i)%3 == 0 {
+			b.WriteByte(',')
+		}
+		b.WriteByte(digits[i])
+	}
+	return b.String()
 }
 
 // Nullable is nil for "" and a pointer to s otherwise, so JSON encodes an

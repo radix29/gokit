@@ -2,6 +2,7 @@ package textutil
 
 import (
 	"encoding/json"
+	"math"
 	"testing"
 )
 
@@ -101,5 +102,14 @@ func TestJSONEscape(t *testing.T) {
 	var back string
 	if err := json.Unmarshal(got, &back); err != nil || back != in {
 		t.Errorf("decodes to %q, %v; want %q", back, err, in)
+	}
+}
+
+func TestThousands(t *testing.T) {
+	for n, want := range map[int64]string{0: "0", 999: "999", 1000: "1,000", 18432: "18,432", 1234567: "1,234,567",
+		-1: "-1", -999: "-999", -1234: "-1,234", -123456: "-123,456", math.MinInt64: "-9,223,372,036,854,775,808"} {
+		if got := Thousands(n); got != want {
+			t.Errorf("Thousands(%d) = %q, want %q", n, got, want)
+		}
 	}
 }
