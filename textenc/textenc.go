@@ -6,13 +6,15 @@
 //
 // The mark is the only evidence read. A file with none is UTF-8, because a
 // guessed encoding wrong rewrites (or, from the command line, runs) a script
-// the user never wrote.
+// the user never wrote. Windows1252 is read only by a caller that was told to
+// (DecodeWindows1252).
 package textenc
 
 import (
 	"bufio"
 	"bytes"
 	"io"
+	"slices"
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -29,6 +31,7 @@ const (
 	UTF16BE
 	UTF32LE
 	UTF32BE
+	Windows1252 // Western European "ANSI"; it has no mark, so Decode never reports it (DecodeWindows1252)
 )
 
 // The byte-order marks Decode recognizes.
@@ -119,8 +122,74 @@ func Encode(text string, enc Encoding) []byte {
 		return encodeUTF32(text, false)
 	case UTF32BE:
 		return encodeUTF32(text, true)
+	case Windows1252:
+		return encodeWindows1252(text)
 	}
 	return []byte(text)
+}
+
+// windows1252High is what bytes 0x80-0x9F mean in Windows-1252; every other
+// byte is the code point of the same number. The five bytes it leaves undefined
+// are the control characters of the same number, as Windows itself maps them, so
+// that every file survives a round trip.
+var windows1252High = [32]rune{
+	0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
+	0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x008D, 0x017D, 0x008F,
+	0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+	0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178,
+}
+
+// DecodeWindows1252 reads data as Windows-1252, for a user who said that is what
+// the file is. It cannot fail: every byte is a character, whether or not the one
+// the author meant. Encode with Windows1252 is its exact inverse.
+func DecodeWindows1252(data []byte) string {
+	var sb strings.Builder
+	sb.Grow(len(data))
+	for _, b := range data {
+		r := rune(b)
+		if b >= 0x80 && b <= 0x9F {
+			r = windows1252High[b-0x80]
+		}
+		sb.WriteRune(r)
+	}
+	return sb.String()
+}
+
+// windows1252Byte is r's byte, false when Windows-1252 has none.
+func windows1252Byte(r rune) (byte, bool) {
+	if r < 0x80 || (r >= 0xA0 && r <= 0xFF) {
+		return byte(r), true
+	}
+	if i := slices.Index(windows1252High[:], r); i >= 0 {
+		return byte(0x80 + i), true
+	}
+	return 0, false
+}
+
+func encodeWindows1252(text string) []byte {
+	out := make([]byte, 0, len(text))
+	for _, r := range text {
+		b, ok := windows1252Byte(r)
+		if !ok {
+			b = '?'
+		}
+		out = append(out, b)
+	}
+	return out
+}
+
+// CanEncode reports whether enc has every character of text. Only Windows1252
+// can lack one, which Encode writes as '?': ask before saving over a file.
+func CanEncode(text string, enc Encoding) bool {
+	if enc != Windows1252 {
+		return true
+	}
+	for _, r := range text {
+		if _, ok := windows1252Byte(r); !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // SkipUTF8BOM is r past a UTF-8 byte-order mark, if it starts with one, for
