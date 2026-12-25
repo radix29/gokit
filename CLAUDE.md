@@ -22,7 +22,7 @@ Sibling checkouts that build against this tree through
 
 - `~/go/pgms` — uses every package.
 - `~/go/tuikit` — uses `textenc` (`NormalizeEOL`, the editor's line-ending
-  fold); its `core/imports_test.go` allow-lists exactly that package.
+  fold) and `slicex`; its `core/imports_test.go` allow-lists exactly those two.
 - `~/go/gossms` — uses every package. Its SQL Server rules stay on its side:
   `internal/sqltext`'s `ExportKind` maps declared types to `export.Kind`, and
   `internal/format` keeps the SQL formatter and the Language/Style registry,
